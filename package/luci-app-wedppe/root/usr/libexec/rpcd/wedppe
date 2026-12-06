@@ -119,12 +119,19 @@ count_of() {
 	awk -v pat="$2" '$0 ~ pat { n++ } END { printf "%d", n + 0 }' "$1" 2>/dev/null
 }
 
+hw_offload_count() {
+	n=$(grep -c '\[HW_OFFLOAD\]' /proc/net/nf_conntrack 2>/dev/null) || n=0
+	printf '%d' "${n:-0}"
+}
+
 # cumulative rx/tx bytes for the interfaces that exist
 stat_json() {
 	first=1
 	printf '{'
-	for dev in eth0 lan1 lan2 lan3 lan4 wan br-lan phy0-ap0 phy1-ap0; do
-		[ -r "/sys/class/net/$dev/statistics/rx_bytes" ] || continue
+	for n in /sys/class/net/*; do
+		dev=${n##*/}
+		[ "$dev" = lo ] && continue
+		[ -r "$n/statistics/rx_bytes" ] || continue
 		rx=$(cat "/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null)
 		tx=$(cat "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null)
 		[ "$first" = 1 ] && sep='' || sep=','
@@ -187,7 +194,7 @@ do_status() {
 		"$( [ "$mt" = 1 ] && echo true || echo false )"
 	printf '"cpu":[%s],' "$(cpu_json)"
 	printf '"irq":{"wed":%s,"mt7915e":%s,"eth":%s,"total":%s},' \
-		"$(irq_of 'wed')" "$(irq_of 'mt7915e')" "$(irq_of 'airoha_eth')" "$(irq_of '')"
+		"$(irq_of 'wed|mt7915e')" "$(irq_of 'mt7915e')" "$(irq_of 'airoha_eth')" "$(irq_of '')"
 	printf '"mt7915e":%s,' "$(param_json mt7915e)"
 
 	first=1
@@ -206,6 +213,7 @@ do_status() {
 	printf '"ppe":{"present":%s,' "$( [ "$ppe" = 1 ] && echo true || echo false )"
 	printf '"bind":%s,' "$(count_of "$PPE/bind" 'BND')"
 	printf '"unbind":%s,' "$(count_of "$PPE/entries" 'UNB')"
+	printf '"hw_offload":%s,' "$(hw_offload_count)"
 	printf '"config":{%s},' "$(cfg_json "$PPE/config")"
 	printf '"rate":{%s}},' "$(rate_json "$PPE/bind_rate")"
 
@@ -266,7 +274,11 @@ do_entries() {
 settings_json() {
 	. /usr/share/libubox/jshn.sh
 	json_init
-	json_add_string wan "$(uci -q get network.wan.device)"
+	wan="$(uci -q get network.WAN.device)"
+	[ -n "$wan" ] || wan="$(uci -q get network.wan.device)"
+	[ -n "$wan" ] || wan="$(uci -q get network.WAN.ifname)"
+	[ -n "$wan" ] || { for d in pppoe-WAN pon0.53 pon0 eth0; do [ -d "/sys/class/net/$d" ] && { wan="$d"; break; }; done; }
+	json_add_string wan "$wan"
 	json_add_string hw_offload "$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
 	json_add_string wed_running "$(cat /sys/module/mt7915e/parameters/wed_enable 2>/dev/null)"
 	json_add_string wed_saved "$(uci -q get wedppe.main.wed)"
