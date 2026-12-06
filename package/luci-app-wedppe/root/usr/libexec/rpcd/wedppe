@@ -141,6 +141,37 @@ stat_json() {
 	printf '}'
 }
 
+# per-station wifi counters (rx = client upload, tx = client download)
+clients_json() {
+	printf '['
+	first=1
+	for d in /sys/class/net/phy*-ap0; do
+		[ -d "$d" ] || continue
+		dev=${d##*/}
+		chunk=$(/usr/sbin/iw dev "$dev" station dump 2>/dev/null | awk -v dev="$dev" '
+			BEGIN {
+				while ((getline l < "/proc/net/arp") > 0) {
+					n = split(l, a)
+					if (n >= 4 && a[4] ~ /:/) arp[tolower(a[4])] = a[1]
+				}
+				close("/proc/net/arp")
+			}
+			function emit() {
+				if (mac == "") return
+				printf "%s{\"iface\":\"%s\",\"mac\":\"%s\",\"ip\":\"%s\",\"rx\":%d,\"tx\":%d}", (c++ ? "," : ""), dev, mac, ((tolower(mac) in arp) ? arp[tolower(mac)] : ""), rx, tx
+			}
+			/^Station / { emit(); mac = $2; rx = 0; tx = 0; next }
+			/rx bytes:/ { rx = $3 + 0; next }
+			/tx bytes:/ { tx = $3 + 0; next }
+			END { emit() }
+		')
+		if [ -n "$chunk" ]; then
+			if [ "$first" = 1 ]; then printf '%s' "$chunk"; first=0; else printf ',%s' "$chunk"; fi
+		fi
+	done
+	printf ']'
+}
+
 # module parameters, e.g. wed_enable / npu_enable
 param_json() {
 	first=1
@@ -217,6 +248,7 @@ do_status() {
 	printf '"config":{%s},' "$(cfg_json "$PPE/config")"
 	printf '"rate":{%s}},' "$(rate_json "$PPE/bind_rate")"
 
+	printf '"clients":%s,' "$(clients_json)"
 	printf '"net":%s' "$(stat_json)"
 	printf '}'
 }
